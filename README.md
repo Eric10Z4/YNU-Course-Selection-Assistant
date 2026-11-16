@@ -18,7 +18,7 @@
 
 ## Windows 使用
 
-从 [V2.4 下载页](https://github.com/Eric10Z4/YNU-Course-Selection-Assistant/releases/tag/v2.4) 下载 `QiangKeWeb-v2.4-windows.exe`。这是原有成品的归档，未在本次迁移中重新编译。页面同时提供 SHA-256 校验文件。
+从 [V2.4 下载页](https://github.com/Eric10Z4/YNU-Course-Selection-Assistant/releases/tag/v2.4) 下载 `QiangKeWeb-v2.4-windows.exe`。
 
 打开后填写本人学号和密码，获取当前批次与课程类型，查询并加入目标课程，再根据界面配置启动时间。旧代码包含默认批次，但它不保证适用于当前学期，应先获取实际开放批次。
 
