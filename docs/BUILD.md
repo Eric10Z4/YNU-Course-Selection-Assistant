@@ -1,14 +1,39 @@
 # 运行与构建
 
-## 当前 Windows V2.4
+## 桌面源码回归检查
+
+在仓库根目录运行以下命令。Python 测试使用替身和临时目录，无需学校账号。Android 页面语法检查需要 Node.js。
+
+```sh
+python -B -X utf8 -m unittest discover -s tests -v
+python -B -X utf8 -m compileall -q windows linux macos android/app/src/main/python tests
+node --check android/app/src/main/assets/mobile/app.js
+node --check windows/desktop_ui.js
+node --check windows/desktop_guide.js
+git diff --check
+```
+
+桌面交互验证可在隔离的本机环境中完成。检查切换批次时旧列表是否立即清空，以及刷新结果未知的教学班时是否避免重复请求。参见[桌面修复记录](progress/2026-12-13-desktop-recovery.md)。
+
+已安装 Playwright 和 Chromium 的 Windows 环境可运行 `python -B -X utf8 tests/verify_windows_guide.py`。脚本检查高亮框位置、提示卡边界、模拟点击、跳过与重看，并在 `reports/windows-guide/` 生成截图和 JSON。可通过 `AUDIT_BROWSER` 指定本机 Chromium 可执行文件。该脚本不会调用真实选课接口。
+
+## Windows v2.5.0
 
 `windows/` 已放齐一个入口 `qiangke_web.py`、`lite_ocr.py`、`ocr_model.onnx`、`ocr_charset.json`、图标、背景与 `build.py`。最初导入时主源码与网盘 V2.4 文件逐字节相同；2026-10-21 起活动源码增加桌面平台适配，原始 V2.4 快照仍在 `archive/windows/source/qiangke_web V2.4.py`。独立 OCR 模块从开发记录指向的旧打包目录找回。
 
-在 Python 3.10+ 环境中安装 `windows/requirements.txt` 后运行入口。打包时先切换到 `windows/`，运行 `python build.py`。脚本创建独立的 `.build_venv`，安装 PyInstaller 等依赖，输出 `dist/QiangKeWeb.exe`；首次需要联网下载依赖。
+源码运行需安装 `windows/requirements.txt` 和系统 WebView2。打包使用 Windows x64、Python 3.12 x64，入口固定为 `windows/qiangke_web.py`，版本来自其中的 `WINDOWS_VERSION`。
 
-只保留一个 `qiangke_web*.py` 入口。原始脚本在发现多个入口时按文件修改时间选择，Git 检出后的文件时间不能可靠表示版本顺序。
+```powershell
+cd windows
+py -3.12 build.py
+```
 
-模型与字符表必须随程序分发；仅复制主程序会导致 OCR 缺失。模型数据由原始打包脚本加入成品，`lite_ocr.py` 会由 Python 模块依赖分析收集。
+默认方式会创建或复用 `.build_venv`，联网安装 `requirements-build.txt` 固定的构建依赖。已有完整依赖的环境可运行 `python -B build.py --use-current`，跳过安装。此次正式包采用后者。
+
+- 输出为 `dist/QiangKeWeb-v2.5.0-windows.exe` 及 `dist/build-report.json`。不将构建目录、EXE 或本机配置提交到 Git。
+- 构建会核对 x64 图形界面标记、版本、入口及 Python 模块，检查图标、背景、模型、字符表和四个 `desktop_ui` / `desktop_guide` 的 CSS、JS 文件。原图及 OCR 文件按固定 SHA-256 检查。
+- 分发前验证隔离状态下两次启动、首次教程及重看、折叠设置和正常退出。客户端访问真实教务服务，验证启动时无需填写真实账号。
+- 本版未进行 Authenticode 签名。通过 GitHub Releases 提供 EXE 和 `SHA256SUMS.txt`。发布前确认 EXE 与源文件、版本和本地验证记录一致。
 
 ## macOS
 

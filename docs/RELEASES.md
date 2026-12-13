@@ -1,5 +1,14 @@
 # 下载与文件校验
 
+## Windows v2.5.0（2026-12-13）
+
+从 [v2.5.0 发布页](https://github.com/Eric10Z4/YNU-Course-Selection-Assistant/releases/tag/v2.5.0) 下载 `QiangKeWeb-v2.5.0-windows.exe` 和 `SHA256SUMS.txt`。在下载目录中运行以下 PowerShell 命令，确认两处显示的 SHA-256 一致。程序为单文件 Windows x64 客户端，需要系统 WebView2，无需安装 Python。本次发布未附带 Authenticode 签名。
+
+```powershell
+Get-FileHash -Algorithm SHA256 .\QiangKeWeb-v2.5.0-windows.exe
+Get-Content .\SHA256SUMS.txt
+```
+
 ## 安卓 0.1.0 Preview 1（2026-10-25）
 
 [android-v0.1.0-preview.1 下载页](https://github.com/Eric10Z4/YNU-Course-Selection-Assistant/releases/tag/android-v0.1.0-preview.1) 提供以下四个文件：

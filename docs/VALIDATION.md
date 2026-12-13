@@ -1,5 +1,9 @@
 # 验证记录
 
+## Windows v2.5.0（2026-12-13）
+
+[桌面发布验证](progress/2026-12-13-desktop-recovery.md) 记录了本机故障模拟、12 步界面引导、打包资源校验和仍需验证的范围。以下历史记录对应当时的代码和构建。
+
 ## 2026-10-25 安卓预览验证
 
 main 提交 `8af69ea0571e1f9d49143c930c6a350c8eff80b8` 的 [原生运行](https://github.com/Eric10Z4/YNU-Course-Selection-Assistant/actions/runs/40166135205) 完成 API 26、35、36 的 x86_64 模拟器检查：每个 API 11 项原生设备检查，以及非调试公开预览包的全新安装、WebView 到 Python 空闲状态验证。51 项单元测试通过，其中 31 项安卓合成场景；学校交互均为合成响应。

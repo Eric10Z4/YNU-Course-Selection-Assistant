@@ -17,6 +17,7 @@ import queue
 import secrets
 import threading
 import webbrowser
+from pathlib import Path
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
@@ -56,6 +57,19 @@ import io
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
 TIMEOUT = 10                  # 抢课/登录：短超时，快速失败重发
 QTIMEOUT = (10, 40)           # 查询/批次：连接10s、读取40s（学校服务器查询较慢）
+WINDOWS_VERSION = "2.5.0"
+
+
+def _guide_marker():
+    root = os.environ.get("LOCALAPPDATA")
+    return (Path(root) if root else Path.home() / "AppData" / "Local") / "YNU-Course-Selection-Assistant" / "tutorial-v1.json"
+
+
+def _guide_completed():
+    try:
+        return json.loads(_guide_marker().read_text(encoding="utf-8")) == {"completed": True}
+    except (OSError, ValueError):
+        return False
 
 MODES = {
     "turbo":  {"salvo": 6, "interval": 0.0},
@@ -150,6 +164,26 @@ def resource_path(name):
     return find_resource(name, __file__)
 
 
+def _peak_window(peak):
+    """返回 (分钟窗, 错误提示)。未启用时保留原输入，不参与校验。"""
+    if peak is None:
+        return None, ""
+    if not isinstance(peak, dict):
+        return None, "高峰增强配置格式有误，请重新设置。"
+    if not peak.get("enabled"):
+        return None, ""
+    minutes = []
+    for key, label in (("startMin", "起始"), ("endMin", "结束")):
+        value = peak.get(key)
+        # 界面传来一至两位数字字符串，旧配置也可能保存为整数。
+        if isinstance(value, str) and len(value) <= 2 and value.isascii() and value.isdigit():
+            value = int(value)
+        if type(value) is not int or not 0 <= value <= 59:
+            return None, f"高峰增强的{label}分钟须为 0 到 59 的整数。"
+        minutes.append(value)
+    return tuple(minutes), ""
+
+
 # ============================ 抢课引擎（与界面无关，可复用） ============================
 class GrabEngine:
     def __init__(self, log_fn, event_fn):
@@ -160,10 +194,17 @@ class GrabEngine:
         self.weu = None
         self.jsession = None
         self.auth_lock = threading.Lock()
+        self._session_user = None
         self.stop_flag = threading.Event()
         self.total_count = 0
         self.count_lock = threading.Lock()
         self.ocr = None
+        # Only hold this lock for bookkeeping, never for network I/O or email.
+        self._changes = threading.Lock()
+        self._busy = set()
+        self._pending = {}
+        self._settled = {}
+        self._reviews = {}
 
     def build_session(self):
         s = requests.Session()
@@ -175,6 +216,11 @@ class GrabEngine:
             adapter = HTTPAdapter(pool_connections=64, pool_maxsize=64, max_retries=retry)
             s.mount("https://", adapter)
             s.mount("http://", adapter)
+            # A withdrawal uses GET. Even a Retry-After header must never
+            # cause the transport to replay a request that changes a course.
+            for action in ("deleteVolunteer.do", "volunteer.do"):
+                s.mount("https://xk.ynu.edu.cn/xsxkapp/sys/xsxkapp/elective/" + action,
+                        HTTPAdapter(max_retries=0))
         s.headers.update({"User-Agent": UA})
         return s
 
@@ -218,11 +264,15 @@ class GrabEngine:
         self.ensure_session()   # 任何触发登录的入口（查询/批次/抢课）都先确保会话存在
         with self.auth_lock:
             if self.token is not None:
+                if self._session_user is not None and self._session_user != username:
+                    self.log("当前会话属于其他账号。请关闭窗口后重新登录。")
+                    return False
                 return True
             for _ in range(tries):
                 t, w, j = self.login(username, password)
                 if t is not None:
                     self.token, self.weu, self.jsession = t, w, j
+                    self._session_user = username
                     return True
                 time.sleep(1)
         return self.token is not None
@@ -380,23 +430,40 @@ class GrabEngine:
         return types, None
 
     def query_timetable(self, cfg):
-        """获取我的课表（teachingTime.do）+ 未安排时间课程（noArranged.do）。"""
+        """主课表失败返回错误。未排课查询失败保留主课表，用 noArrangedError 标记。"""
         if not self.ensure_login(cfg["username"], cfg["password"]):
             return None, "登录失败，无法获取课表"
         base = "https://xk.ynu.edu.cn/xsxkapp/sys/xsxkapp/elective/"
         ts = int(time.time() * 1000)
         q = "?" + urlencode({"timestamp": ts, "studentCode": cfg['username'],
                              "electiveBatchCode": cfg['batch']})
-        try:
-            r = self.session.get(base + "teachingTime.do" + q, headers=self._std_headers(),
-                                 cookies=self._cookies(), timeout=QTIMEOUT)
-            data = r.json()
-        except Exception as e:
-            return None, f"请求异常：{e}"
-        if str(data.get("code")) != "1":
-            return None, data.get("msg", "获取课表失败")
+
+        def fetch_rows(endpoint):
+            try:
+                reply = self.session.get(base + endpoint + q, headers=self._std_headers(),
+                                         cookies=self._cookies(), timeout=QTIMEOUT)
+            except Exception:
+                return None, "请求未完成"
+            if reply.status_code != 200:
+                return None, f"HTTP {reply.status_code}"
+            try:
+                data = reply.json()
+            except ValueError:
+                return None, "响应格式异常"
+            if not isinstance(data, dict) or "code" not in data:
+                return None, "响应缺少结果状态"
+            if str(data["code"]) != "1":
+                return None, "服务返回查询失败"
+            rows = data.get("dataList")
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                return None, "课程列表缺失或格式异常"
+            return rows, None
+
+        scheduled, error = fetch_rows("teachingTime.do")
+        if error:
+            return None, f"无法获取课表（{error}），请刷新重试。"
         classes = []
-        for it in data.get("dataList") or []:
+        for it in scheduled:
             try:
                 day = int(it.get("dayOfWeek") or 0)
                 begin = int(it.get("beginSection") or 0)
@@ -408,19 +475,17 @@ class GrabEngine:
                             "teacher": it.get("teacherName") or "",
                             "place": it.get("teachingPlace") or "",
                             "weeks": it.get("weekName") or ""})
-        no_arr = []
-        try:
-            r2 = self.session.get(base + "noArranged.do" + q, headers=self._std_headers(),
-                                  cookies=self._cookies(), timeout=QTIMEOUT)
-            d2 = r2.json()
-            if str(d2.get("code")) == "1":
-                for it in d2.get("dataList") or []:
-                    no_arr.append({"name": it.get("courseName") or "",
-                                   "teacher": it.get("teacherName") or "",
-                                   "credit": it.get("credit") or ""})
-        except Exception:
-            pass
-        return {"classes": classes, "noArranged": no_arr}, None
+        result = {"classes": classes, "noArranged": []}
+        pending, error = fetch_rows("noArranged.do")
+        if not error and any(not isinstance(it.get("courseName"), str)
+                             or not it["courseName"].strip() for it in pending):
+            error = "课程信息不完整"
+        if error:
+            result["noArrangedError"] = f"未排时间的课程暂时无法获取（{error}），请刷新重试。"
+        else:
+            result["noArranged"] = [{"name": it["courseName"], "teacher": it.get("teacherName") or "",
+                                      "credit": it.get("credit") or ""} for it in pending]
+        return result, None
 
     def query_selected(self, cfg):
         """查询已选课程（courseResult.do）。返回 (list, err)。"""
@@ -437,13 +502,29 @@ class GrabEngine:
                 if not self.ensure_login(cfg["username"], cfg["password"]):
                     return None, "登录态失效"
                 r = self.session.get(url, headers=self._std_headers(), cookies=self._cookies(), timeout=QTIMEOUT)
+            if r.status_code != 200:
+                return None, f"已选查询未完成（HTTP {r.status_code}）"
             data = r.json()
-        except Exception as e:
-            return None, f"请求异常：{e}"
-        if str(data.get("code")) != "1":
-            return None, data.get("msg", "查询已选失败")
+        except Exception:
+            return None, "已选查询未完成，请稍后刷新"
+        if not isinstance(data, dict) or str(data.get("code")) != "1":
+            return None, "查询已选失败"
+        # An incomplete response is not proof that a withdrawal succeeded.
+        rows = data.get("dataList")
+        if not isinstance(rows, list):
+            return None, "已选列表缺失，请重新核对"
+        total = data.get("totalCount")
+        if total is not None and str(total).strip() != str(len(rows)):
+            return None, "已选列表不完整，请重新核对"
         out = []
-        for it in data.get("dataList") or []:
+        for it in rows:
+            if (not isinstance(it, dict) or type(it.get("teachingClassID")) not in (str, int)
+                    or not str(it["teachingClassID"]).strip()):
+                return None, "已选课程缺少教学班 ID，请重新核对"
+            if it.get("electiveBatchCode") and str(it["electiveBatchCode"]) != str(cfg["batch"]):
+                return None, "返回的已选批次不匹配，请重新核对"
+            if it.get("studentCode") and str(it["studentCode"]) != str(cfg["username"]):
+                return None, "返回的已选账号不匹配，请重新核对"
             out.append({
                 "teachingClassID": it.get("teachingClassID"),
                 "courseName": it.get("courseName") or "",
@@ -458,8 +539,107 @@ class GrabEngine:
             })
         return out, None
 
+    @staticmethod
+    def _key(cfg, class_id, batch=None):
+        return (str(cfg["username"]), str(batch or cfg["batch"]), str(class_id))
+
+    def _reserve(self, key, selecting):
+        with self._changes:
+            if key in self._busy:
+                return "busy"
+            if key in self._pending:
+                return "pending"
+            if self._settled.get(key) is selecting:
+                return "known"
+            self._busy.add(key)
+            return "write"
+
+    def _check_selected(self, cfg, key):
+        """True/False only for a complete snapshot of the exact account and batch."""
+        try:
+            rows, err = self.query_selected(dict(cfg, batch=key[1]))
+            if err or not isinstance(rows, list):
+                return None
+            return any(str(row["teachingClassID"]) == key[2] for row in rows)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _result(response):
+        if response.status_code != 200:
+            return None, ""
+        data = response.json()
+        if not isinstance(data, dict) or type(data.get("code")) not in (str, int):
+            return None, ""
+        code = str(data["code"]).strip()
+        if not code.removeprefix("-").isdigit():
+            return None, ""
+        return code, str(data.get("msg") or "")
+
+    def has_pending_target(self, cfg):
+        with self._changes:
+            return next((course["id"] for course in cfg["courses"]
+                         if (course.get("batch") or cfg.get("batch")) and
+                         self._key(cfg, course["id"], course.get("batch")) in self._pending), None)
+
+    def review_selected(self, cfg):
+        """Only the user's explicit refresh can release an unresolved operation."""
+        prefix = (str(cfg["username"]), str(cfg["batch"]))
+        request = object()
+        with self._changes:
+            self._reviews[prefix] = request
+            pending = {k: v for k, v in self._pending.items() if k[:2] == prefix}
+            observed = {k: v for k, v in self._settled.items()
+                        if k[:2] == prefix and k not in self._busy}
+        rows, err = self.query_selected(cfg)
+        if err or rows is None:
+            return None, err or "查询失败，请重新核对"
+        selected = {str(row["teachingClassID"]) for row in rows}
+        resolved = []
+        with self._changes:
+            if self._reviews.get(prefix) is not request:
+                return None, "已发起更新的查询，请以最新结果为准"
+            # Respect changes made outside this window, but never overwrite a
+            # newer in-flight change with an older snapshot.
+            for key, value in observed.items():
+                if key not in self._busy and self._settled.get(key) is value:
+                    self._settled[key] = key[2] in selected
+            for key, ticket in pending.items():
+                if key in self._busy or self._pending.get(key) is not ticket:
+                    continue
+                del self._pending[key]
+                self._settled[key] = key[2] in selected
+                resolved.append((key, ticket, self._settled[key]))
+            # A fresh manual check after reopening the client also protects
+            # classes already present, without sending new success emails.
+            for class_id in selected:
+                key = (*prefix, class_id)
+                if key not in self._busy and key not in self._pending:
+                    self._settled.setdefault(key, True)
+        for key, (selecting, name, notify), present in resolved:
+            status = "已选" if present else "未选"
+            self.log(f"教学班 {key[2]} 核对结果：{status}，未重复提交。")
+            if selecting:
+                self.event("status", [name, "已成功" if present else "未选，已暂停", key[2], key[1]])
+                if present and notify:
+                    self.send_success(name, cfg.get("email_user"), cfg.get("email_auth"))
+        return rows, None
+
     def withdraw_course(self, cfg, teaching_class_id):
-        """退选（deleteVolunteer.do）。返回 (ok, msg)。"""
+        """Return True for success, False for rejection and None for an unknown result."""
+        key = self._key(cfg, teaching_class_id)
+        claim = self._reserve(key, False)
+        if claim == "known":
+            return True, "该教学班已退选，未重复提交"
+        if claim != "write":
+            return None, "请刷新已选课程核对，不要重复退选"
+        try:
+            return self._withdraw_once(cfg, teaching_class_id, key)
+        finally:
+            with self._changes:
+                self._busy.discard(key)
+
+    def _withdraw_once(self, cfg, teaching_class_id, key):
         if not self.ensure_login(cfg["username"], cfg["password"]):
             return False, "登录失败"
         param = {"data": {"operationType": "2", "studentCode": cfg["username"],
@@ -469,17 +649,25 @@ class GrabEngine:
         url = ("https://xk.ynu.edu.cn/xsxkapp/sys/xsxkapp/elective/deleteVolunteer.do?"
                + urlencode({"timestamp": ts,
                             "deleteParam": json.dumps(param)}))
+        # This GET mutates state. Never resend it on redirects or session expiry.
         try:
-            r = self.session.get(url, headers=self._std_headers(), cookies=self._cookies(), timeout=QTIMEOUT)
-            if r.status_code == 401:
+            r = self.session.get(url, headers=self._std_headers(), cookies=self._cookies(),
+                                 timeout=QTIMEOUT, allow_redirects=False)
+            code, msg = self._result(r)
+            if r.status_code == 401 or code == "302":
                 self.invalidate_auth()
-                if not self.ensure_login(cfg["username"], cfg["password"]):
-                    return False, "登录态失效"
-                r = self.session.get(url, headers=self._std_headers(), cookies=self._cookies(), timeout=QTIMEOUT)
-            data = r.json()
-        except Exception as e:
-            return False, f"请求异常：{e}"
-        return (str(data.get("code")) == "1"), data.get("msg", "")
+                code = None
+        except Exception:
+            code, msg = None, ""
+        if code is not None and code != "1":
+            return False, msg or "教务系统未接受退选"
+        if code is None and self._check_selected(cfg, key) is not False:
+            with self._changes:
+                self._pending[key] = (False, "", False)
+            return None, "请刷新已选课程核对，不要重复退选"
+        with self._changes:
+            self._settled[key] = False
+        return True, (msg or "已退选") if code == "1" else "已核对该教学班不在已选列表中"
 
     def send_success(self, name, email_user, email_auth):
         if not email_user or not email_auth or yagmail is None:
@@ -494,6 +682,23 @@ class GrabEngine:
     def fire_once(self, course, cfg, done_event):
         if self.stop_flag.is_set() or done_event.is_set():
             return
+        key = self._key(cfg, course["id"], course.get("batch"))
+        claim = self._reserve(key, True)
+        if claim == "known":
+            done_event.set()
+            return
+        if claim != "write":
+            if claim == "pending":
+                self.stop_flag.set()
+                self.event("status", [course["name"], "待核对", key[2], key[1]])
+            return
+        try:
+            self._enroll_once(course, cfg, key, done_event)
+        finally:
+            with self._changes:
+                self._busy.discard(key)
+
+    def _enroll_once(self, course, cfg, key, done_event):
         name = course["name"]
         if not self.ensure_login(cfg["username"], cfg["password"]):
             return
@@ -502,44 +707,55 @@ class GrabEngine:
                          "teachingClassId": course["id"], "isMajor": "1",
                          "campus": cfg.get("campus", "02"), "teachingClassType": course["type"]}}
         body = "addParam=" + requests.utils.quote(json.dumps(data))
-        try:
-            resp = self.session.post(
-                "https://xk.ynu.edu.cn/xsxkapp/sys/xsxkapp/elective/volunteer.do",
-                headers=self._std_headers(), data=body, cookies=self._cookies(), timeout=TIMEOUT)
-        except Exception as e:
-            self.log(f"[{name}] 错误：{e}")
+        if self.stop_flag.is_set() or done_event.is_set():
             return
-        if resp.status_code != 200:
-            if resp.status_code == 401:
-                self.invalidate_auth()
-            return
+        # Count dispatches, including attempts that never receive a reply.
         with self.count_lock:
             self.total_count += 1
             cnt = self.total_count
         self.event("count", cnt)
         try:
-            j = resp.json()
+            resp = self.session.post(
+                "https://xk.ynu.edu.cn/xsxkapp/sys/xsxkapp/elective/volunteer.do",
+                headers=self._std_headers(), data=body, cookies=self._cookies(), timeout=TIMEOUT,
+                allow_redirects=False)
+            code, msg = self._result(resp)
+            if resp.status_code == 401 or code == "302":
+                self.invalidate_auth()
+                code = None
         except Exception:
+            code, msg = None, ""
+        if code is None:
+            self.log(f"[{name}] 第 {cnt} 次提交没有明确回执，正在核对该批次的已选课程。")
+            self.event("status", [name, "核对中", key[2], key[1]])
+            if self._check_selected(cfg, key) is not True:
+                with self._changes:
+                    notify = bool(cfg.get("email_user") and cfg.get("email_auth"))
+                    self._pending[key] = (True, name, notify)
+                self.stop_flag.set()
+                self.event("status", [name, "待核对", key[2], key[1]])
+                self.log(f"[{name}] 结果待核对，已暂停。请在对应批次打开“已选课程”刷新。")
+                return
+        elif code != "1":
+            self.log(f"[{name}] #{cnt} code={code} {msg}")
             return
-        code = str(j.get("code"))
-        msg = j.get("msg", resp.text[:80])
-        self.log(f"[{name}] #{cnt} code={code} {msg}")
-        if code == "1":
-            if not done_event.is_set():
-                self.log(f"抢课成功：{name}")
-                self.event("status", [name, "已成功"])
-                self.send_success(name, cfg["email_user"], cfg["email_auth"])
-                done_event.set()
-        elif code == "302":
-            self.invalidate_auth()
+        # Commit local success before calling observers or SMTP. A slow/failed
+        # notification must not make the same teaching class eligible again.
+        with self._changes:
+            self._settled[key] = True
+            done_event.set()
+        self.log(f"抢课成功：{name}（教学班 {key[2]}）")
+        self.event("status", [name, "已成功", key[2], key[1]])
+        self.send_success(name, cfg.get("email_user"), cfg.get("email_auth"))
 
     def wait_until_start(self, start_at):
         if not start_at:
             return
         try:
             target = datetime.strptime(start_at, "%Y-%m-%d %H:%M:%S")
-        except ValueError:
-            self.log("定时格式错误，立即开抢")
+        except (TypeError, ValueError):
+            self.stop_flag.set()
+            self.log("定时格式有误，已停止。请重新选择开始时间。")
             return
         while not self.stop_flag.is_set():
             remain = (target - datetime.now()).total_seconds()
@@ -555,23 +771,25 @@ class GrabEngine:
     @staticmethod
     def _peak_active(peak):
         """当前是否在高峰分钟窗内（每小时循环：第 startMin~endMin 分，支持跨小时如 58~02）。"""
-        if not peak or not peak.get("enabled"):
+        window, _ = _peak_window(peak)
+        if window is None:
             return False
-        try:
-            s = int(peak.get("startMin"))
-            e = int(peak.get("endMin"))
-            now = datetime.now().minute
-            if s <= e:
-                return s <= now <= e
-            return now >= s or now <= e
-        except (TypeError, ValueError):
-            return False
+        s, e = window
+        now = datetime.now().minute
+        if s <= e:
+            return s <= now <= e
+        return now >= s or now <= e
 
-    def run(self, cfg):
-        self.stop_flag.clear()
+    def run(self, cfg, *, prepared=False):
+        if not prepared:
+            self.stop_flag.clear()
         self.total_count = 0
         keep_awake(True)          # 挂机期间阻止系统睡眠，停止时在 finally 里恢复
         try:
+            _, peak_error = _peak_window(cfg.get("peak"))
+            if peak_error:
+                self.log("未开始。" + peak_error)
+                return
             self.ensure_session()
             if cfg["mode"] == "custom":
                 base_salvo = max(1, int(float(cfg.get("custom_salvo", 1))))
@@ -596,10 +814,13 @@ class GrabEngine:
             if peak_on and base_interval == 0:
                 max_salvo = max(base_salvo, int(base_salvo * mult) + 1)
 
-            courses = cfg["courses"]
+            # Deduplicate exact targets, including entries from saved configurations.
+            courses = list({self._key(cfg, c["id"], c.get("batch")): c for c in cfg["courses"]}.values())
             self.log(f"模式：{cfg['mode']}（间隔 {base_interval:g} 秒，每轮每门课 ×{base_salvo} 请求） 课程数={len(courses)}")
             if peak_on:
                 self.log(f"高峰增强：每小时第 {peak.get('startMin')}~{peak.get('endMin')} 分 强度×{mult:g}（优先缩短间隔）")
+            if self.stop_flag.is_set():
+                return
             if not self.ensure_login(cfg["username"], cfg["password"]):
                 self.log("登录失败，无法开始")
                 return
@@ -612,7 +833,12 @@ class GrabEngine:
                 return
             done = {id(c): threading.Event() for c in courses}
             for c in courses:
-                self.event("status", [c["name"], "抢课中…"])
+                key = self._key(cfg, c["id"], c.get("batch"))
+                with self._changes:
+                    known = self._settled.get(key) is True and key not in self._pending
+                if known:
+                    done[id(c)].set()
+                self.event("status", [c["name"], "已确认" if known else "抢课中…", key[2], key[1]])
             pool = ThreadPoolExecutor(max_workers=max(4, len(courses) * max_salvo + 2))
             was_peak = False
             err_streak = 0
@@ -652,19 +878,19 @@ class GrabEngine:
                         if self.stop_flag.is_set():
                             break
                         if cur_interval:
-                            time.sleep(cur_interval)
+                            self.stop_flag.wait(cur_interval)
                     except Exception as e:
                         # 不退出循环：记一笔、退避一下再继续（连续出错时退避加长，避免刷屏/空转）
                         err_streak += 1
                         self.log(f"本轮异常（第 {err_streak} 次，已自动继续）：{e}")
                         time.sleep(min(5.0, 0.5 * err_streak))
             finally:
-                pool.shutdown(wait=False)
+                pool.shutdown(wait=True, cancel_futures=True)
         except Exception as e:
             self.log(f"运行异常：{e}")
         finally:
             keep_awake(False)     # 恢复系统正常睡眠策略
-            self.event("finished", None)
+            self.event("finished", {"stopped": self.stop_flag.is_set()})
 
     def stop(self):
         self.stop_flag.set()
@@ -676,6 +902,7 @@ class Api:
         self.window = None
         self.engine = GrabEngine(self._log, self._event)
         self.run_thread = None
+        self._start_lock = threading.Lock()
 
     # ---- 主动推给前端（通过 SSE 广播，不再依赖 pywebview 桥接）----
     def _log(self, text):
@@ -690,14 +917,33 @@ class Api:
 
     # ---- 前端可调用 ----
     def start(self, cfg):
+        _, peak_error = _peak_window(cfg.get("peak"))
+        if peak_error:
+            return {"ok": False, "msg": peak_error}
+        if cfg.get("start_at"):
+            try:
+                scheduled = datetime.strptime(cfg["start_at"], "%Y-%m-%d %H:%M:%S")
+            except (TypeError, ValueError):
+                return {"ok": False, "msg": "开始时间有误，请重新选择。"}
+            if scheduled <= datetime.now():
+                return {"ok": False, "msg": "开始时间已过，请重新选择或切换为立即开始。"}
         if requests is None or lite_ocr is None:
             return {"ok": False, "msg": "缺少依赖：pip install requests onnxruntime"}
         if not cfg.get("username") or not cfg.get("password"):
             return {"ok": False, "msg": "请填写学号和密码"}
         if not cfg.get("courses"):
             return {"ok": False, "msg": "请至少添加一门课程"}
-        self.run_thread = threading.Thread(target=self.engine.run, args=(cfg,), daemon=True)
-        self.run_thread.start()
+        with self._start_lock:
+            if self.run_thread is not None and self.run_thread.is_alive():
+                return {"ok": False, "msg": "已有任务运行或正在核对，请等待结束。"}
+            pending_id = self.engine.has_pending_target(cfg)
+            if pending_id is not None:
+                return {"ok": False, "msg": f"教学班 {pending_id} 仍待核对，请切换至对应批次并刷新已选课程。"}
+            # Prepare before publishing the thread so a later Stop cannot be lost.
+            self.engine.stop_flag.clear()
+            self.run_thread = threading.Thread(target=self.engine.run, args=(cfg,),
+                                               kwargs={"prepared": True}, daemon=True)
+            self.run_thread.start()
         return {"ok": True}
 
     def stop(self):
@@ -733,37 +979,50 @@ class Api:
         threading.Thread(target=worker, daemon=True).start()
         return {"ok": True}
 
+    def _selected_reply(self, cfg, **payload):
+        self._push("onSelected", dict(payload, requestId=cfg.get("_selectedRequest")))
+
     def get_selected(self, cfg):
         if requests is None or lite_ocr is None:
-            self._push("onSelected", {"error": "缺少依赖：pip install requests onnxruntime"})
+            self._selected_reply(cfg, error="缺少依赖：pip install requests onnxruntime")
             return {"ok": True}
         if not cfg.get("username") or not cfg.get("password") or not cfg.get("batch"):
-            self._push("onSelected", {"error": "请先填学号密码并选择批次"})
+            self._selected_reply(cfg, error="请先填学号密码并选择批次")
             return {"ok": True}
 
         def worker():
             self._log("正在获取已选课程…")
-            sel, err = self.engine.query_selected(cfg)
+            sel, err = self.engine.review_selected(cfg)
             if err:
                 self._log(f"获取已选失败：{err}")
-                self._push("onSelected", {"error": err})
+                self._selected_reply(cfg, error=err)
             else:
                 self._log(f"已选课程 {len(sel)} 门")
-                self._push("onSelected", {"selected": sel})
+                self._selected_reply(cfg, selected=sel)
         threading.Thread(target=worker, daemon=True).start()
         return {"ok": True}
 
     def withdraw(self, cfg, tcid):
         if requests is None or lite_ocr is None:
             return {"ok": False, "msg": "缺少依赖"}
+        if not tcid or not all(cfg.get(k) for k in ("username", "password", "batch")):
+            return {"ok": False, "msg": "请核对账号、批次和教学班。"}
+        if self.run_thread is not None and self.run_thread.is_alive():
+            return {"ok": False, "msg": "请先停止任务，核对已选课程后再退选。"}
 
         def worker():
             ok, msg = self.engine.withdraw_course(cfg, tcid)
-            self._log(("退选成功：" if ok else "退选失败：") + (msg or ""))
-            # 退选后刷新已选列表
+            label = "退选待核对" if ok is None else "退选成功" if ok else "退选未完成"
+            notice = label + " · " + (msg or str(tcid))
+            self._log(notice)
+            if ok is None:
+                self._selected_reply(cfg, pending=notice)
+                return
             sel, err = self.engine.query_selected(cfg)
-            if not err and sel is not None:
-                self._push("onSelected", {"selected": sel})
+            if err or sel is None:
+                self._selected_reply(cfg, pending=notice + "。列表尚未更新，请刷新核对。")
+            else:
+                self._selected_reply(cfg, selected=sel, notice=notice)
         threading.Thread(target=worker, daemon=True).start()
         return {"ok": True}
 
@@ -828,13 +1087,26 @@ class Api:
                 self._log(f"获取课表失败：{err}")
                 self._push("onTimetable", {"error": err})
             else:
-                self._log(f"课表：{len(data['classes'])} 节有安排，{len(data['noArranged'])} 门未排时间")
+                summary = data.get("noArrangedError") or f"{len(data['noArranged'])} 门未排时间"
+                self._log(f"课表：{len(data['classes'])} 节有安排，{summary}")
                 self._push("onTimetable", data)
         threading.Thread(target=worker, daemon=True).start()
         return {"ok": True}
 
+    def finish_guide(self):
+        try:
+            marker = _guide_marker()
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text('{"completed": true}', encoding="utf-8")
+            return {"ok": True}
+        except OSError:
+            return {"ok": False, "msg": "未能保存教程进度，下次打开时仍会显示引导。"}
+
     def save_config(self, cfg):
         try:
+            _, peak_error = _peak_window(cfg.get("peak"))
+            if peak_error:
+                return {"ok": False, "msg": peak_error}
             path = None
             try:
                 path = self.window.create_file_dialog(
@@ -851,8 +1123,9 @@ class Api:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path = str(path)
             with open(path, "w", encoding="utf-8") as f:
-                json.dump(cfg, f, ensure_ascii=False, indent=2)
-            self._log(f"已保存配置：{path}")
+                safe = {key: value for key, value in cfg.items() if key not in ("password", "email_auth")}
+                json.dump(safe, f, ensure_ascii=False, indent=2)
+            self._log("已保存配置，未保存登录密码和邮箱授权码。")
             return {"ok": True, "path": path}
         except Exception as e:
             return {"ok": False, "msg": str(e)}
@@ -869,6 +1142,14 @@ class Api:
                 return {"ok": False}
             with open(path, "r", encoding="utf-8") as f:
                 cfg = json.load(f)
+            if (not isinstance(cfg, dict) or not isinstance(cfg.get("courses", []), list)
+                    or not all(isinstance(c, dict) and c.get("id") and c.get("type")
+                               for c in cfg.get("courses", []))):
+                return {"ok": False, "msg": "配置文件格式有误，请选择选课助手保存的 JSON 文件。"}
+            _, peak_error = _peak_window(cfg.get("peak"))
+            if peak_error:
+                self._log("已加载配置，请先修正。" + peak_error)
+                return {"ok": True, "cfg": cfg, "warning": peak_error}
             self._log(f"已加载配置：{path}")
             return {"ok": True, "cfg": cfg}
         except Exception as e:
@@ -925,16 +1206,31 @@ def _bg2_rule():
     return ('background:rgba(8,8,14,.82);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);')
 
 
+def _windows_html(page):
+    # Only load scripts packaged next to this module, never from a user-selected cwd.
+    root = Path(__file__).resolve().parent
+    logo = "data:image/png;base64," + base64.b64encode((root / "logo.png").read_bytes()).decode("ascii")
+    styles, scripts = [], []
+    for name in ("desktop_ui", "desktop_guide"):
+        styles.append((root / (name + ".css")).read_text(encoding="utf-8"))
+        scripts.append((root / (name + ".js")).read_text(encoding="utf-8"))
+    script = "\n".join(scripts).replace("__DESKTOP_LOGO__", logo)
+    script = script.replace("__FIRST_GUIDE__", "false" if _guide_completed() else "true")
+    return (page.replace("</head>", "<style>" + "\n".join(styles) + "</style></head>")
+            .replace("</body>", "<script>" + script + "</script></body>"))
+
+
 def build_html():
-    return (HTML.replace("__BG_RULE__", _bg_rule())
+    page = (HTML.replace("__BG_RULE__", _bg_rule())
                 .replace("__BG2_RULE__", _bg2_rule())
-                .replace("__BATCH__", DEFAULT_BATCH)
+                .replace("__BATCH__", "" if sys.platform == "win32" else DEFAULT_BATCH)
                 .replace("__TOKEN__", TOKEN))
+    return _windows_html(page) if sys.platform == "win32" else page
 
 
 # ============================ 本地 HTTP 服务器 ============================
 # 只监听 127.0.0.1（本机），/api 与 /events 需带正确 TOKEN 才受理。
-_ALLOWED = {"start", "stop", "query", "get_selected", "withdraw",
+_ALLOWED = {"start", "stop", "query", "get_selected", "withdraw", "finish_guide",
             "get_batches", "get_course_types", "get_timetable", "save_config", "load_config"}
 _API = None          # 在 main() 中赋值为 Api 实例
 
@@ -963,7 +1259,10 @@ class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlparse(self.path)
         if u.path in ("/", "/index.html"):
-            self._send(200, build_html().encode("utf-8"), "text/html; charset=utf-8")
+            if not TOKEN or parse_qs(u.query).get("t", [""])[0] != TOKEN:
+                self._send(403); return
+            self._send(200, build_html().encode("utf-8"), "text/html; charset=utf-8",
+                       {"Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY"})
             return
         if u.path == "/favicon.ico":       # 浏览器自动请求，无图标，静默 204
             self._send(204)
@@ -1001,6 +1300,9 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
             finally:
+                # The event stream ended. Do not try to parse another HTTP
+                # request on a socket already closed by the WebView.
+                self.close_connection = True
                 with _lock:
                     if q in _subs:
                         _subs.remove(q)
@@ -1198,8 +1500,9 @@ tbody tr:hover{background:rgba(255,255,255,.04)}
         <div class="sec"><div class="bar"></div><b>高峰增强</b>
           <label class="chk" style="margin-left:auto"><input type="checkbox" id="peakEn" style="width:auto">启用</label></div>
         <div class="row"><label>每小时第</label>
-          <input id="peakStart" type="number" min="0" max="59" value="43" style="width:70px"><span style="color:var(--sub)">~</span>
-          <input id="peakEnd" type="number" min="0" max="59" value="45" style="width:70px"><span class="tip">分</span></div>
+          <input id="peakStart" type="number" min="0" max="59" value="43" aria-label="起始分钟" aria-describedby="peakHint" style="width:70px"><span style="color:var(--sub)">~</span>
+          <input id="peakEnd" type="number" min="0" max="59" value="45" aria-label="结束分钟" aria-describedby="peakHint" style="width:70px"><span class="tip">分</span></div>
+        <div class="hint" id="peakHint" role="alert" hidden></div>
         <div class="row"><label>强度倍数</label>
           <input id="peakMult" type="number" min="1" step="0.5" value="4" style="width:80px"><span class="tip">倍</span></div>
         <div class="tip">每小时循环：到第 43~45 分自动强度×倍数（优先把间隔缩短为 1/倍数；若已是 turbo 间隔0 则并发×倍数）。</div>
@@ -1271,7 +1574,7 @@ tbody tr:hover{background:rgba(255,255,255,.04)}
   <div class="modal-card">
     <button class="modal-close" onclick="closeTimetable()">✕</button>
     <div class="sec"><div class="bar"></div><b>我的课表</b>
-      <span class="tip" id="ttStatus" style="margin-left:12px"></span>
+      <span class="tip" id="ttStatus" role="status" style="margin-left:12px"></span>
       <button class="ghost" style="margin-left:auto;flex:none;padding:6px 14px" onclick="loadTimetable()">刷新</button></div>
     <div id="ttGrid"></div>
     <div class="noarr" id="ttNoArr"></div>
@@ -1329,12 +1632,28 @@ $("#modeDesc").textContent=MODE_DESC[mode];
 $("#csalvo").oninput=validateCustom; $("#cinterval").oninput=validateCustom;
 function validateCustom(){
   let s=$("#csalvo"), i=$("#cinterval"), msgs=[], okS=true, okI=true;
-  let sv=parseFloat(s.value); if(!(Number.isFinite(sv)&&sv>=1)){okS=false;msgs.push("并发数需为≥1的整数");}
-  let iv=parseFloat(i.value); if(!(Number.isFinite(iv)&&iv>=0)){okI=false;msgs.push("间隔需为≥0的数字");}
+  let sv=Number(s.value); if(!(Number.isSafeInteger(sv)&&sv>=1)){okS=false;msgs.push("并发数需为≥1的整数");}
+  let iv=Number(i.value); if(!(i.value.trim()&&Number.isFinite(iv)&&iv>=0)){okI=false;msgs.push("间隔需为≥0的数字");}
   s.classList.toggle("bad",!okS); i.classList.toggle("bad",!okI);
   $("#modeHint").textContent = (mode==="custom"&&msgs.length)?("注意："+msgs.join("；")):"";
   return okS&&okI;
 }
+
+function validatePeak(focus=false){
+  const enabled=$("#peakEn").checked, hint=$("#peakHint");
+  let first=null;
+  for(const field of [$("#peakStart"),$("#peakEnd")]){
+    const invalid=enabled&&!/^[0-5]?[0-9]$/.test(field.value);
+    field.classList.toggle("bad",invalid);
+    field.setAttribute("aria-invalid",String(invalid));
+    if(invalid&&!first)first=field;
+  }
+  hint.hidden=!first;
+  hint.textContent=first?"高峰增强的"+first.getAttribute("aria-label")+"须为 0 到 59 的整数。":"";
+  if(first&&focus)first.focus();
+  return !first;
+}
+$("#peakEn").onchange=$("#peakStart").oninput=$("#peakEnd").oninput=()=>validatePeak();
 
 function gatherCfg(){
   let courses=[...$("#gbody").querySelectorAll("tr")].map(tr=>({
@@ -1416,18 +1735,26 @@ function openTimetable(){ $("#ttModal").classList.add("on"); loadTimetable(); }
 function closeTimetable(){ $("#ttModal").classList.remove("on"); }
 async function loadTimetable(){
   let cfg=gatherCfg();
+  $("#ttGrid").innerHTML="";
+  $("#ttNoArr").innerHTML="";
   if(!cfg.username||!cfg.password){$("#ttStatus").textContent="请先填学号密码";return;}
   if(!cfg.batch){$("#ttStatus").textContent="请先选择批次";return;}
   $("#ttStatus").textContent="加载中…";
-  await callApi("get_timetable",cfg);   // 结果通过 window.onTimetable
+  const result=await callApi("get_timetable",cfg);   // 结果通过 window.onTimetable
+  if(!result||!result.ok)$("#ttStatus").textContent="课表请求未完成，请刷新重试。";
 }
 const TT_DAYS=["周一","周二","周三","周四","周五","周六","周日"];
 const TT_PALETTE=["#7c6cf5","#34d399","#fb7185","#fbbf24","#38bdf8","#f472b6","#a78bfa","#4ade80","#22d3ee","#fb923c"];
 window.onTimetable=function(r){
-  if(!r){return;}
-  if(r.error){$("#ttStatus").textContent="失败："+r.error;$("#ttGrid").innerHTML="";return;}
-  let classes=r.classes||[], noarr=r.noArranged||[];
-  $("#ttStatus").textContent=`${classes.length} 节有安排，${noarr.length} 门未排时间`;
+  $("#ttNoArr").innerHTML="";
+  if(!r||r.error||!Array.isArray(r.classes)){
+    $("#ttStatus").textContent=(r&&r.error)||"课表数据不完整，请刷新重试。";
+    $("#ttGrid").innerHTML="";
+    return;
+  }
+  let classes=r.classes, noarr=r.noArranged;
+  const warning=r.noArrangedError||(!Array.isArray(noarr)?"未排课数据不完整，请刷新重试。":"");
+  $("#ttStatus").textContent=`${classes.length} 节有安排，`+(warning||`${noarr.length} 门未排时间`);
   // 颜色映射
   let cmap={},ci=0; classes.forEach(c=>{if(!cmap[c.name]){cmap[c.name]=TT_PALETTE[ci%TT_PALETTE.length];ci++;}});
   // 起始格 + 被跨行覆盖的格
@@ -1451,6 +1778,7 @@ window.onTimetable=function(r){
   }
   h+="</tbody></table>";
   $("#ttGrid").innerHTML=h;
+  if(warning)return;
   $("#ttNoArr").innerHTML = noarr.length
     ? '<div class="lbl">未安排时间的课程</div>'+noarr.map(x=>`<span class="item">${esc(x.name)}${x.teacher?(" · "+esc(x.teacher)):""}${x.credit?(" · "+esc(x.credit)+"学分"):""}</span>`).join("")
     : "";
@@ -1499,23 +1827,42 @@ function renderResults(){
 }
 
 // 已选课程 弹窗
+let selectedRequest=0, selectedOwner=null;
+function sameOwner(cfg){
+  return selectedOwner && selectedOwner.username===cfg.username && selectedOwner.batch===cfg.batch;
+}
 function openSelected(){ $("#selModal").classList.add("on"); loadSelected(); }
-function closeSelected(){ $("#selModal").classList.remove("on"); }
+function closeSelected(){
+  ++selectedRequest;
+  selectedOwner=null;
+  $("#selModal").classList.remove("on");
+  $("#selBody").innerHTML="";
+}
 async function loadSelected(){
   let cfg=gatherCfg();
+  cfg._selectedRequest=++selectedRequest;
+  selectedOwner={username:cfg.username,batch:cfg.batch};
+  $("#selBody").innerHTML="";
   if(!cfg.username||!cfg.password){$("#selStatus").textContent="请先填学号密码";return;}
   if(!cfg.batch){$("#selStatus").textContent="请先选择批次";return;}
   $("#selStatus").textContent="加载中…";
-  await callApi("get_selected",cfg);   // 结果通过 window.onSelected
+  const result=await callApi("get_selected",cfg);
+  if(cfg._selectedRequest===selectedRequest && !result?.ok)
+    $("#selStatus").textContent=result?.msg||"加载失败，请刷新已选课程。";
 }
 window.onSelected=function(r){
-  if(!r)return;
+  if(!r || r.requestId!==selectedRequest || !sameOwner(gatherCfg()))return;
+  if(r.pending){
+    $("#selStatus").textContent=r.pending;
+    $$("#selBody [data-wid]").forEach(b=>b.disabled=true);
+    return;
+  }
   if(r.error){$("#selStatus").textContent="失败："+r.error;$("#selBody").innerHTML="";return;}
   let list=r.selected||[];
   selectedIds=list.map(x=>x.teachingClassID);   // 同步给查询列表的标记
   if(allResults.length)renderResults();
   let credit=list.reduce((s,x)=>s+(parseFloat(x.credit)||0),0);
-  $("#selStatus").textContent=`共 ${list.length} 门，${credit} 学分`;
+  $("#selStatus").textContent=(r.notice?r.notice+" · ":"")+`共 ${list.length} 门，${credit} 学分`;
   let tb=$("#selBody"); tb.innerHTML="";
   list.forEach((x,i)=>{
     let canDel=x.canDelete==="1";
@@ -1524,14 +1871,20 @@ window.onSelected=function(r){
     let tr=document.createElement("tr");
     tr.innerHTML=`<td>${esc(x.courseName)} ${conf}</td><td>${esc(x.teacherName)}</td>
       <td>${esc(x.place||"—")}</td><td>${esc(x.credit)}</td><td>${esc(x.typeName)}</td><td>${btn}</td>`;
-    let b=tr.querySelector("[data-wid]"); if(b)b.onclick=()=>withdrawCourse(x);
+    let b=tr.querySelector("[data-wid]"); if(b)b.onclick=()=>withdrawCourse(x,r.requestId);
     tb.appendChild(tr);
   });
 };
-async function withdrawCourse(x){
-  if(!confirm(`确定退选：${x.courseName}？`))return;
+async function withdrawCourse(x,requestId){
+  const cfg=gatherCfg();
+  if(requestId!==selectedRequest || !sameOwner(cfg))return loadSelected();
+  if(!confirm(`确定退选 ${x.courseName}（${x.teacherName||"教师待定"}，教学班 ${x.teachingClassID}）？`))return;
+  $$("#selBody [data-wid]").forEach(b=>b.disabled=true);
   $("#selStatus").textContent="退选中…";
-  await callApi("withdraw",gatherCfg(),x.teachingClassID);  // 完成后 onSelected 自动刷新
+  cfg._selectedRequest=++selectedRequest;
+  const r=await callApi("withdraw",cfg,x.teachingClassID);
+  if(cfg._selectedRequest!==selectedRequest)return;
+  if(!r||!r.ok)$("#selStatus").textContent=r?.msg||"结果待核对，请刷新已选课程。";
 }
 // 点“冲突ⓘ”查看和哪门课冲突
 document.getElementById("qbody").addEventListener("click",e=>{
@@ -1551,7 +1904,9 @@ function addSelected(){
 
 // 抢课列表
 function addGrab(name,id,type,batch){
-  if([...$("#gbody").querySelectorAll("tr")].some(tr=>tr.dataset.id===String(id)))return false;
+  const activeBatch=$("#batch").value;
+  if([...$("#gbody").querySelectorAll("tr")].some(tr=>tr.dataset.id===String(id)&&
+      (tr.dataset.batch||activeBatch)===String(batch||activeBatch)))return false;
   let tr=document.createElement("tr");
   tr.dataset.name=name;tr.dataset.id=id;tr.dataset.type=type;tr.dataset.batch=batch||"";
   tr.innerHTML=`<td>${esc(name)}</td><td>${esc(id)}</td><td>${esc(type)}</td><td>${esc(batch||"")}</td>
@@ -1567,23 +1922,45 @@ function addManual(){
 
 // 运行
 async function startGrab(){
+  if($("#btnStart").disabled)return;
+  if(!validatePeak(true))return;
   if(mode==="custom"&&!validateCustom()){alert("自定义模式的并发数/间隔不合法");return;}
   let cfg=gatherCfg();
   if(!cfg.username||!cfg.password){alert("请填写学号和密码");return;}
   if(!cfg.courses.length){alert("请至少添加一门课程（可在课程查询里加入）");return;}
+  if(!cfg.batch&&cfg.courses.some(c=>!c.batch)){
+    window.showDesktopSection?.("account");
+    alert("请先获取并确认选课批次。");return;
+  }
+  $("#btnStart").disabled=true;
+  $("#status").textContent="正在启动";
+  $$("#gbody tr").forEach(tr=>{tr.dataset.runBatch=tr.dataset.batch||cfg.batch;});
   let r=await callApi("start",cfg);
-  if(!r){return;}
-  if(!r.ok){alert(r.msg||"无法开始");return;}
-  $("#btnStart").disabled=true; $("#btnStop").disabled=false;
-  $("#status").textContent="抢课中"; $("#status").classList.add("run");
-  $("#gbody").querySelectorAll("tr .st").forEach(td=>td.textContent="抢课中…");
+  if(!r||!r.ok){
+    $("#btnStart").disabled=false;
+    $("#status").textContent=r?"未启动":"请核对任务状态";
+    if(r)alert(r.msg||"无法开始");
+    return;
+  }
+  // A short task may already have emitted its final event before the reply.
+  if($("#btnStart").disabled){
+    $("#btnStop").disabled=false;
+    $("#status").textContent="抢课中"; $("#status").classList.add("run");
+  }
 }
 async function stopGrab(){ await callApi("stop"); $("#btnStop").disabled=true; }
 
 // 配置
-async function saveCfg(){ await callApi("save_config",gatherCfg()); }
+async function saveCfg(){
+  if(!validatePeak(true))return;
+  const cfg=gatherCfg();
+  delete cfg.password; delete cfg.email_auth;
+  const result=await callApi("save_config",cfg);
+  if(!result?.ok&&!result?.cancelled)alert(result?.msg||"配置保存失败，请重试。");
+}
 async function loadCfg(){
-  let r=await callApi("load_config"); if(!r||!r.ok||!r.cfg)return; let c=r.cfg;
+  let r=await callApi("load_config");
+  if(!r||!r.ok||!r.cfg){if(r?.msg)alert(r.msg);return;} let c=r.cfg;
   $("#user").value=c.username||"";$("#pass").value=c.password||"";
   if(c.batch){let sel=$("#batch"); if(![...sel.options].some(o=>o.value===c.batch)){
       let o=document.createElement("option");o.value=c.batch;o.textContent="已存批次："+c.batch;sel.appendChild(o);} sel.value=c.batch;}
@@ -1592,10 +1969,14 @@ async function loadCfg(){
   mode=c.mode||"fast"; $$(".mode").forEach(x=>x.classList.toggle("on",x.dataset.mode===mode));
   $("#modeDesc").textContent=MODE_DESC[mode]||"";
   if(c.start_at){$("#startAt").value=c.start_at.slice(0,16).replace(" ","T");}else{$("#startAt").value="";}
-  let pk=c.peak||{}; $("#peakEn").checked=!!pk.enabled; $("#peakStart").value=pk.startMin??"43";
-  $("#peakEnd").value=pk.endMin??"45"; $("#peakMult").value=pk.mult??"4";
+  let pk=c.peak||{}; $("#peakEn").checked=!!pk.enabled;
+  // 已启用的旧配置缺少分钟时留空提示，避免悄悄套用默认时段。
+  const minute=(value,fallback)=>typeof value==="string"||typeof value==="number" ? value : pk.enabled?"":fallback;
+  $("#peakStart").value=minute(pk.startMin,"43");
+  $("#peakEnd").value=minute(pk.endMin,"45"); $("#peakMult").value=pk.mult??"4";
   $("#gbody").innerHTML=""; (c.courses||[]).forEach(x=>addGrab(x.name,x.id,x.type,x.batch));
   validateCustom();
+  validatePeak(true);
 }
 
 // 日志放大/缩小
@@ -1627,10 +2008,20 @@ window.appLog=function(t){
 };
 window.appEvent=function(kind,payload){
   if(kind==="count"){$("#cnt").textContent="请求数 "+payload;}
-  else if(kind==="status"){let[name,st]=payload;
-    $("#gbody").querySelectorAll("tr").forEach(tr=>{if(tr.dataset.name===name)tr.querySelector(".st").textContent=st;});}
+  else if(kind==="status"){let[name,st,id,batch]=payload;
+    $$("#gbody tr").forEach(tr=>{
+      const match=id!=null ? tr.dataset.id===String(id)&&
+        (tr.dataset.runBatch||tr.dataset.batch||$("#batch").value)===String(batch) : tr.dataset.name===name;
+      if(match)tr.querySelector(".st").textContent=st;
+    });
+    if(!$("#btnStart").disabled)$("#status").textContent=$$("#gbody .st").length&&
+      [...$$("#gbody .st")].some(td=>td.textContent==="待核对")?"待核对":"空闲";
+  }
   else if(kind==="finished"){$("#btnStart").disabled=false;$("#btnStop").disabled=true;
-    $("#status").textContent="空闲";$("#status").classList.remove("run");}
+    $$("#gbody .st").forEach(td=>{if(td.textContent==="抢课中…")td.textContent="已停止"});
+    const pending=[...$$("#gbody .st")].some(td=>td.textContent==="待核对");
+    $("#status").textContent=pending?"待核对":payload?.stopped?"已停止":"空闲";
+    $("#status").classList.remove("run");}
 };
 function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 initEvents();   // 建立 SSE 事件通道（appLog/appEvent 已定义）
@@ -1663,7 +2054,7 @@ def _dark_titlebar_later(title):
 def main(on_loaded=None):
     global TOKEN, _API
     TOKEN = secrets.token_urlsafe(16)
-    title = "YNU 抢课助手"
+    title = f"YNU 选课助手 v{WINDOWS_VERSION}" if sys.platform == "win32" else "YNU 抢课助手"
     api = Api()
     _API = api
 

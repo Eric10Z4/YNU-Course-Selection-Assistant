@@ -1,0 +1,77 @@
+#desktopWalkthrough {
+  box-sizing:border-box; color:#f0f2fd; background:#172035; padding:0;
+  width:min(760px,94vw); max-height:min(86vh,680px); margin:auto;
+  border:1px solid #39425b; border-radius:18px; font-size:14px;
+  box-shadow:0 24px 88px #03081970; overflow:auto;
+}
+#desktopWalkthrough::backdrop {background:#070f2090;backdrop-filter:blur(6px)}
+#desktopWalkthrough [hidden] {display:none!important}
+#desktopWalkthrough header,#desktopWalkthrough footer {
+  display:flex; justify-content:space-between; align-items:center; padding:16px 24px; gap:12px
+}
+#desktopWalkthrough header {border-bottom:1px solid #303a51;font-size:16px}
+#desktopWalkthrough footer {border-top:1px solid #303a51}
+#desktopWalkthrough button {
+  appearance:none; border:0; padding:9px 14px; flex:0 0 auto; border-radius:9px; font:inherit;
+  font-size:14px; font-weight:500; cursor:pointer; color:#d2d9f0;background:#253048;white-space:nowrap
+}
+#desktopWalkthrough button:hover:not(:disabled) {background:#34405a}
+#desktopWalkthrough button:focus-visible {outline:2px solid #d6d1ff;outline-offset:2px}
+#desktopWalkthrough button:disabled {opacity:.45;cursor:default}
+#desktopWalkthrough .walkLayout {display:flex;align-items:stretch}
+#desktopWalkthrough nav {width:178px;flex:none;border-right:1px solid #303a51;background:#111a2d;padding:14px}
+#desktopWalkthrough nav button {display:block;width:100%;text-align:left;background:transparent;margin:2px auto}
+#desktopWalkthrough nav button[aria-current="true"],#desktopWalkthrough #walkNext {
+  background:#c4b9ff;color:#19192e;font-weight:600
+}
+#desktopWalkthrough #walkNext {padding-inline:22px}
+#desktopWalkthrough #walkNext:hover {background:#dbd4ff}
+#desktopWalkthrough article {padding:30px 28px;min-height:272px;flex:1}
+#desktopWalkthrough #walkStep {color:#c6bcff;font-size:13px;font-weight:600;letter-spacing:.04em}
+#desktopWalkthrough h2 {margin:10px 0 14px;font-size:23px;line-height:1.45;font-weight:600;outline:0}
+#desktopWalkthrough p {font-size:15px;color:#dee4f4;line-height:1.85;margin:0}
+#walkNote {margin-top:20px;padding:13px 16px;color:#bfcce4;border-radius:10px;background:#212d45;line-height:1.75}
+@media(max-height:620px) {
+  #desktopWalkthrough article {min-height:0;padding:20px 24px}
+  #desktopWalkthrough header,#desktopWalkthrough footer {padding-block:10px}
+}
+/* A transparent top layer keeps the controls in view and intercepts all real clicks. */
+#desktopWalkthrough.guided {
+  position:fixed;inset:0;margin:0;width:100vw;height:100vh;max-width:none;max-height:none;
+  border:0;border-radius:0;box-shadow:none;background:transparent;overflow:hidden;color:#f6f7ff
+}
+#desktopWalkthrough.guided::backdrop {background:transparent;backdrop-filter:none}
+#desktopWalkthrough.guided #walkFocus {
+  box-sizing:border-box;position:absolute;display:block;margin:0;padding:0;
+  border:2px solid #d7caff;background:transparent;border-radius:12px;cursor:pointer;
+  box-shadow:0 0 0 3px #cbbaff31,0 0 0 160vmax rgba(3,9,23,.74);
+}
+#desktopWalkthrough.guided #walkFocus:hover {background:rgba(206,193,255,.08);border-color:white}
+#desktopWalkthrough.guided #walkCard {
+  box-sizing:border-box;position:absolute;width:min(330px,calc(100vw - 32px));margin:0;
+  background:#182339;border:1px solid #475371;border-radius:15px;
+  padding:14px 18px 16px;box-shadow:0 16px 50px #0006;text-align:left
+}
+#desktopWalkthrough.guided #walkCard::before {
+  content:"";position:absolute;width:14px;height:14px;background:#182339;
+  border-left:1px solid #475371;border-top:1px solid #475371;pointer-events:none
+}
+#walkCard[data-placement=right]::before {left:-8px;top:var(--point-y);transform:translateY(-50%) rotate(-45deg)}
+#walkCard[data-placement=left]::before {right:-8px;top:var(--point-y);transform:translateY(-50%) rotate(135deg)}
+#walkCard[data-placement=below]::before {top:-8px;left:var(--point-x);transform:translateX(-50%) rotate(45deg)}
+#walkCard[data-placement=above]::before {bottom:-8px;left:var(--point-x);transform:translateX(-50%) rotate(225deg)}
+#desktopWalkthrough.guided header,#desktopWalkthrough.guided footer {padding:0;border:none}
+#desktopWalkthrough.guided #walkHeading {font-size:12px;color:#c5bdff;font-weight:500}
+#desktopWalkthrough.guided #walkStep {position:absolute;left:81px;top:17px;line-height:22px;font-size:12px}
+#desktopWalkthrough.guided #walkExit {font-size:12px;color:#bec9dc;line-height:22px;background:transparent;padding:3px 0 3px 10px}
+#desktopWalkthrough.guided #walkExit:hover {color:white}
+#desktopWalkthrough.guided article {min-height:0;padding:0}
+#desktopWalkthrough.guided h2 {margin:7px 0;font-size:18px}
+#desktopWalkthrough.guided p {font-size:14px;line-height:1.75;color:#cad4e6}
+#desktopWalkthrough.guided footer {margin-top:16px}
+#desktopWalkthrough.guided #walkBack,#desktopWalkthrough.guided #walkNext {font-size:13px;line-height:18px;padding:8px 16px}
+#desktopWalkthrough.guided #walkBack:disabled {visibility:hidden}
+@media(prefers-reduced-motion:no-preference) {
+  #desktopWalkthrough.guided #walkCard {animation:walkShow .15s ease-out}
+  @keyframes walkShow {from {opacity:.3} to {opacity:1}}
+}

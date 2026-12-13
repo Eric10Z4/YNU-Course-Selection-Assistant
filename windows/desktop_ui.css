@@ -1,0 +1,257 @@
+/* Desktop theme. All enhancements are scoped so the original UI still works without the script. */
+.du-shell, .modal {
+  --text:#f4f6ff;
+  --sub:#c2cde1;
+  --muted:#aab8d1;
+  --line:#cedcff23;
+  --key:#c6bbff;
+  --green:#7ce5c5;
+  --amber:#ffd18e;
+  --red:#ffa4b4;
+  --ink:#19152e;
+  --field:#0a142986;
+  --soft:#d1dfff10;
+  color-scheme:dark;
+  color:var(--text);
+}
+.du-shell [hidden] {display:none!important}
+.du-shell {
+  --du-pad:20px;
+  --du-input:33px;
+  --du-title:42px;
+  width:100%; max-width:1760px; margin:auto; height:100vh;
+  padding:0 24px 22px; gap:0; font-size:14px; text-shadow:none;
+}
+.du-shell ::-webkit-scrollbar,.modal ::-webkit-scrollbar {width:6px;height:6px}
+.du-shell ::-webkit-scrollbar-thumb,.modal ::-webkit-scrollbar-thumb {background:#d4def939}
+.du-shell :is(button,input,select,[role=button]), .modal button {transition:background-color .14s,border-color .14s,color .14s}
+.du-shell :is(button,[role=button]), .modal button {cursor:pointer}
+.du-shell :is(button,input,select,[role=button]):focus-visible,.modal button:focus-visible {
+  outline:2px solid var(--key);outline-offset:2px
+}
+.du-shell .left :focus-visible {outline-offset:0}
+.du-shell button,.modal .btn,.modal .ghost {
+  display:inline-flex;justify-content:center;align-items:center;gap:7px;min-height:32px;
+  font-size:13px;color:var(--text);font-weight:500;white-space:nowrap;
+  padding:6px 12px;border:0;border-radius:8px;background:var(--soft);
+}
+.du-shell button:enabled:hover, .modal button:enabled:hover {background:#d1dfff1d;filter:none}
+.du-shell button:disabled, .modal button:disabled {color:#adb9d2;background:#d8e1ff0d;cursor:default;filter:none}
+.du-icon {width:17px;height:17px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;
+  stroke-linecap:round;stroke-linejoin:round;pointer-events:none;vertical-align:middle}
+.du-shell input:not([type=checkbox]),.du-shell select {
+  height:37px;min-width:0;padding:5px 10px;border-radius:8px;border:1px solid #c9d7ff2c;
+  background:var(--field);font-size:13px;color:var(--text);text-align:left;box-shadow:none;
+}
+.du-shell select {background-color:#16243ac9}
+.du-shell select option {background:#18243a;color:var(--text)}
+.du-shell input::placeholder {color:#a4b1c9}
+.du-shell input:not([type=checkbox]):focus,.du-shell select:focus {border-color:var(--key);outline:0}
+.du-shell input.bad,.du-shell input[aria-invalid=true] {border-color:var(--amber);background:#653f2f4a}
+.du-shell input[type=checkbox] {
+  appearance:none;cursor:pointer;display:inline-grid;place-content:center;
+  background:#101c3180;margin:0;padding:0;border:1px solid #b9cbec8c;
+  width:16px!important;height:16px;flex:none;border-radius:5px;
+}
+.du-shell input[type=checkbox]:checked {background:var(--key);border-color:var(--key)}
+.du-shell input[type=checkbox]:checked::after {
+  content:"";width:7px;height:4px;border-left:2px solid #39305d;border-bottom:2px solid #39305d;
+  transform:translateY(-1px) rotate(-45deg)
+}
+.du-shell .head {height:74px;justify-content:space-between;gap:12px}
+.du-shell h1 {display:flex;align-items:center;gap:10px;font-size:19px;font-weight:650;letter-spacing:.2px}
+.du-logo {width:39px;height:39px;object-fit:contain}
+.du-nav {display:flex;align-items:center;gap:4px;background:#101d35bf;border-radius:12px;padding:3px 5px}
+.du-nav button {padding:6px 12px;flex:none;min-height:33px;background:transparent;font-weight:500}
+.du-nav #desktopGuide {position:relative;margin-left:12px}
+.du-nav #desktopGuide::before {position:absolute;content:"";width:1px;left:-8px;height:16px;background:#d5ddff4d}
+.du-shell .body {display:grid;grid-template-columns:clamp(300px,25vw,332px) minmax(0,1fr);gap:16px}
+.du-shell .left,.du-shell .right {
+  min-height:0;width:auto;padding:0;border-radius:17px;border:1px solid var(--line);
+  background:linear-gradient(128deg,#0b162adc,#101932bb);box-shadow:0 7px 22px #0001;gap:0
+}
+.du-shell .left {display:block;overflow:auto;overscroll-behavior:contain;padding:4px 13px;
+  background:linear-gradient(145deg,#0b152ae8,#101b32d1);backdrop-filter:blur(16px)}
+.du-shell .card {
+  padding:0;border:0;box-shadow:none;backdrop-filter:none;background:transparent;border-radius:0!important
+}
+.du-shell .du-section {padding:2px 0}
+.du-section+.du-section {border-top:1px solid var(--line)}
+.du-label {position:relative;display:flex;align-items:center}
+.du-shell .du-toggle {
+  width:100%;text-align:left;min-height:var(--du-title);gap:9px;
+  justify-content:start;padding:5px 7px;background:transparent;font-size:14px;font-weight:600
+}
+.du-shell .du-toggle:hover:enabled {background:#cbdcff0b}
+.du-toggle svg {color:var(--sub);width:18px;height:18px}
+.du-brief {flex:1;min-width:0;font-size:12px;font-weight:400;text-align:right;
+  color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.du-toggle[aria-expanded=true] .du-brief {visibility:hidden}
+.du-toggle .du-arrow {width:15px;height:15px;transition:transform .15s}
+.du-toggle[aria-expanded=true] .du-arrow {transform:rotate(180deg)}
+.du-shell .du-panel {margin:0 6px 9px;line-height:1.55;font-size:12px;color:var(--sub)}
+.du-shell .du-panel input:not([type=checkbox]), .du-shell .du-panel select {
+  font-size:13px;height:var(--du-input);width:100%;padding:4px 8px;border-radius:7px;
+}
+.du-shell .du-panel .row {gap:7px;margin:0}
+.du-shell .du-panel .row+.row {margin-top:6px}
+.du-shell .du-panel .row label {font-size:12px;color:var(--sub);width:60px;white-space:nowrap}
+.du-shell .du-panel .row button {padding:4px 11px!important;min-height:var(--du-input);color:#e3dcff;background:#b1a4ff20}
+.du-shell .du-panel .row button:hover {background:#b1a4ff33}
+.du-shell .du-panel .tip,.du-shell #modeDesc,.du-shell .du-panel .hint {font-size:12px;margin-top:5px;line-height:1.5;color:var(--sub)}
+.du-shell .du-panel .hint {color:var(--amber)}
+.du-shell .du-panel .hint:empty {display:none}
+.du-shell .du-options {display:flex;align-items:center;gap:2px;padding:3px;border-radius:9px;background:#060d1faa}
+.du-shell .du-options>* {
+  flex:1;justify-content:center;padding:4px 3px;min-height:29px;
+  background:transparent;border-radius:7px;text-align:center;color:var(--sub);font-size:13px
+}
+.du-shell .du-options>.mode:hover {background:#d1dfff14}
+.du-shell .du-options>[aria-pressed=true] {color:#efeaff;background:#46416b;font-weight:600}
+.du-grid {display:grid;gap:8px;grid-auto-columns:minmax(0,1fr);grid-auto-flow:column}
+.du-options+.du-grid,.du-options+.du-field {margin-top:7px}
+.du-field {min-width:0;display:grid;gap:3px}
+.du-shell [data-section=peak] .du-brief {margin-right:49px}
+.du-shell #peakEn {
+  position:absolute;right:35px;display:block;width:34px!important;height:20px;
+  border:0;border-radius:12px;background:#60708d
+}
+.du-shell #peakEn::after {
+  content:"";display:block;width:14px;height:14px;margin:3px;border-radius:100%;background:white;
+  border:0;transform:none;transition:transform .15s
+}
+.du-shell #peakEn:checked {background:#9681f7}
+.du-shell #peakEn:checked::after {transform:translateX(14px)}
+.du-mailNote {display:flex;align-items:center;justify-content:space-between;margin-top:3px}
+.du-shell .du-link {min-height:23px;padding:3px 0;color:#d5cdff;font-size:12px;background:transparent}
+.du-shell .du-link:enabled:hover {background:transparent;text-decoration:underline}
+.du-shell .du-panel .btns button {min-height:var(--du-input);padding:4px 8px}
+
+.du-shell .right {display:flex;flex-direction:column}
+.du-shell .tabs {align-items:stretch;gap:22px;border-bottom:1px solid var(--line);height:62px;padding:0 var(--du-pad)}
+.du-shell .tab {
+  display:flex;align-items:center;gap:8px;padding:0 3px;position:relative;color:var(--sub);
+  font-size:16px;font-weight:600;white-space:nowrap;background:none
+}
+.du-shell .tab.on {color:var(--text)}
+.du-shell .tab.on::after {content:"";height:3px;background:var(--key);border-radius:3px;position:absolute;inset:auto 0 -1px}
+.du-count {font-size:12px;padding:1px 6px;border-radius:6px;background:#c9d5ff16}
+.du-shell .tabs .du-link {font-size:13px;align-self:center;margin-left:auto;padding:7px}
+.du-shell .right>.card:not(.log) {padding:0 var(--du-pad)}
+.du-shell .qbar {margin:16px 0;gap:14px;flex-wrap:nowrap}
+.du-shell .qbar select {width:170px;min-width:0}
+.du-shell .qbar .btn {height:36px;padding:6px 17px;background:#bfb1ff33;color:#e6e0ff;font-weight:600}
+.du-shell .qbar .btn:hover {background:#bfb1ff47}
+.du-shell .qbar .chk {white-space:nowrap}
+.du-searchBox {flex:1;min-width:0;display:flex;position:relative;align-items:center}
+.du-searchBox .du-icon {position:absolute;left:11px;color:var(--muted)}
+.du-shell .qbar #qkw {width:100%;padding-left:35px}
+.du-shell .tablewrap,.modal .tablewrap {border:0;position:relative;border-radius:8px;user-select:text}
+.du-shell table,.modal table:not(.tt) {font-size:13px}
+.du-shell table {table-layout:fixed}
+.du-shell thead th,.modal table:not(.tt) thead th {
+  background:#1a2941f5;font-size:12px;font-weight:500;color:var(--sub);padding:9px 8px;
+}
+.du-shell thead th:first-child,.modal table:not(.tt) thead th:first-child {border-radius:8px 0 0 8px}
+.du-shell thead th:last-child,.modal table:not(.tt) thead th:last-child {border-radius:0 8px 8px 0}
+.du-shell tbody td,.modal table:not(.tt) tbody td {
+  border:0;border-bottom:1px solid var(--line);padding:9px 8px;overflow-wrap:anywhere;line-height:1.55;
+}
+.du-shell tbody tr:hover {background:#c8d8ff0b}
+.du-shell #pane-query thead th:nth-child(2) {width:20%}
+.du-shell #pane-query thead th:nth-child(3) {width:13%}
+.du-shell #pane-query thead th:nth-child(6) {width:105px!important}
+.du-shell #pane-query thead th:nth-child(7) {width:12%}
+.du-shell #qbody tr {cursor:pointer}
+.du-shell #qbody td.ok {color:var(--text);font-weight:600}
+.du-shell #qbody td:nth-child(4), .du-shell #qbody td:last-child {color:var(--sub);font-size:12px}
+.du-shell #pane-grab thead th:first-child {width:21%}
+.du-shell #pane-grab thead th:nth-child(5) {width:102px!important}
+.du-shell #gbody .st[data-tone=success] {color:var(--green)}
+.du-shell #gbody .st[data-tone=warning] {color:var(--amber)}
+.du-shell #gbody :is(td:nth-child(2),td:nth-child(4)) {color:var(--sub);font-size:12px}
+.du-shell .tag,.modal .tag {display:inline-block;line-height:1.6;font-size:12px;background:none;padding:0;color:var(--sub)}
+.du-shell .tag.sel,.modal .tag.sel {color:var(--green)}
+.du-shell .tag+.tag {margin-left:5px}
+.du-shell .tag.clk,.modal .tag.clk {color:var(--amber);cursor:pointer}
+.du-shell .del {display:inline-grid;place-items:center;width:26px;height:26px;color:var(--sub);font-weight:400;font-size:20px}
+.du-shell .del:hover {color:var(--red);background:#ff839b17;border-radius:6px}
+.du-empty {position:absolute;inset:37px 0 0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  text-align:center;line-height:1.65;color:var(--sub);font-size:13px;gap:5px;pointer-events:none}
+.du-empty strong {font-size:16px;color:var(--text);font-weight:600}
+.du-empty .du-icon {width:28px;height:28px;stroke-width:1.4;margin-bottom:6px;color:var(--key)}
+.du-shell .act {margin:8px 0;min-height:38px}
+.du-shell .act .btn {margin-left:auto}
+.du-shell .act .btn:enabled {background:#c4b7ff35;color:#f4eeff}
+.du-shell .act .btn:enabled:hover {background:#c4b7ff55}
+.du-shell #qstatus {overflow-wrap:anywhere;max-height:56px;overflow:auto;user-select:text}
+.du-shell .addrow {flex-wrap:nowrap;margin:10px 0 0}
+.du-shell .addrow input {min-width:0}
+.du-shell #pane-grab>.tip {margin-bottom:9px}
+.du-shell .foot {flex:none;align-items:center;padding:15px var(--du-pad);gap:10px;border-top:1px solid var(--line)}
+.du-summary {min-width:0;flex:1;display:flex;align-items:center;gap:13px}
+.du-shell #status {display:flex;align-items:center;gap:7px;font-size:14px;font-weight:600}
+.du-shell #status::before {content:"";width:7px;height:7px;border-radius:50%;background:currentColor;color:var(--sub)}
+.du-shell #status.run,.du-shell #status.run::before {color:var(--green)}
+.du-detail {border-left:1px solid var(--line);padding-left:13px;color:var(--sub);font-size:12px}
+.du-shell :is(.go,.stop) {flex:none;min-height:42px;border-radius:10px;padding:8px 18px;font-size:14px;font-weight:600}
+.du-shell .go:enabled {background:var(--key);color:var(--ink);min-width:106px}
+.du-shell .go:enabled:hover {background:#d7cdff}
+.du-shell .stop:enabled {color:var(--red);background:#ff9fab16}
+.du-shell .stop:enabled:hover {background:#91405280}
+.du-shell .log {
+  flex:none;height:106px;padding:7px var(--du-pad) 12px;
+  border-top:1px solid var(--line);display:flex;flex-direction:column
+}
+.du-shell .logtop {margin:0 0 2px;gap:8px;color:var(--sub)}
+.du-shell .logtop b {font-weight:500}
+.du-shell #cnt {font-size:12px;font-weight:400;color:var(--sub)}
+.du-shell .logtop button {background:none;font-size:12px;color:var(--sub);min-height:26px;margin:0!important}
+.du-shell .logbox {
+  user-select:text;font-family:inherit;font-size:12px;line-height:1.65;padding:2px 0;
+  border:0;background:none;border-radius:0;color:var(--sub);overflow-wrap:anywhere
+}
+.du-shell .log.big {height:auto;background:#101a2feF;padding:18px 22px;border-radius:16px!important;border:1px solid var(--line)}
+.du-shell .log.big .logbox {font-size:14px}
+.modal .modal-card {border:1px solid var(--line);background:#121e34f5;box-shadow:0 28px 90px #0003}
+.modal .modal-close {top:10px;right:10px}
+.modal .modal-card>.sec {padding-right:42px}
+.modal .sec .bar {display:none}
+.modal .sec b {font-size:16px;white-space:nowrap}
+.modal #selStatus,.modal #ttStatus {color:var(--sub);overflow-wrap:anywhere}
+.modal #selBody button:enabled {color:var(--red);background:#ff9fab16}
+@media(max-height:890px) {
+  .du-shell {--du-title:clamp(34px,calc(10vh - 45px),42px);--du-input:clamp(30px,calc(4vh - 2px),33px)}
+  .du-shell .du-section {padding:1px 0}
+  .du-shell .du-panel {margin-bottom:7px}
+  .du-shell .du-panel .row+.row {margin-top:5px}
+}
+@media(max-height:780px), (max-width:1120px) {
+  .du-shell {--du-pad:15px;--du-title:34px;--du-input:30px;padding:0 18px 16px}
+  .du-shell .head {height:62px}
+  .du-shell .body {grid-template-columns:286px minmax(0,1fr);gap:14px}
+  .du-shell .left {padding:3px 10px}
+  .du-shell .du-section {padding:1px 0}
+  .du-shell .du-panel {margin-bottom:6px}
+  .du-shell .du-toggle {font-size:13px;gap:7px}
+  .du-shell .du-options>* {min-height:27px;padding:3px;font-size:12px}
+  .du-shell .du-panel .row+.row {margin-top:5px}
+  .du-shell .tabs {height:53px}
+  .du-shell .qbar {gap:10px;margin:12px 0}
+  .du-shell .qbar select {width:153px}
+  .du-shell .foot {padding-block:11px}
+  .du-shell .log {height:86px;padding-block:6px}
+  .du-shell tbody td {padding-block:7px}
+  .du-shell .addrow input,.du-shell .addrow select {height:33px}
+}
+@media(max-width:970px) {
+  .du-shell .body {grid-template-columns:258px minmax(0,1fr);gap:10px}
+  .du-shell .qbar {gap:7px;flex-wrap:wrap}
+  .du-shell .qbar select {width:136px}
+  .du-shell .qbar .chk {font-size:11px}
+  .du-shell .du-summary {align-items:start;flex-direction:column;gap:1px}
+  .du-shell .du-detail {border:0;padding:0}
+}
+@media(prefers-reduced-motion:reduce) {
+  .du-shell *, .modal * {transition:none!important}
+}

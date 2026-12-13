@@ -18,7 +18,21 @@ async function perform(button,method,extra={}){button.disabled=true;try{const r=
 function renderCourses(items,selected){const root=$('results');root.replaceChildren();if(!(items && items.length)){root.append(element('div','没有查询到课程','empty'));return;}for(const item of items){const card=element('article',undefined,'course');card.append(element('h3',item.courseName||'未命名课程'),element('p',(item.teacherName||'教师待定')+' · '+(item.place||'地点待定')),element('p','教学班 '+item.teachingClassID));if(item.remain!==undefined)card.append(element('span','余量 '+((item.remain==null?'未知':item.remain)),'badge'));if(item.conflictDesc)card.append(element('p','冲突：'+item.conflictDesc));const action=element('button',selected?'退选此课':'加入任务');action.onclick=async()=>{if(selected){if(!confirm('确认退选“'+item.courseName+'”？此操作会向学校提交。'))return;try{await perform(action,'withdraw',{id:String(item.teachingClassID)});toast('退选成功，请重新查询已选');await refresh();}catch(e){toast(e.message);await refresh();}}else add({id:String(item.teachingClassID),name:item.courseName||String(item.teachingClassID),type:item.teachingClassType||$('type').value,batch:item.batch||cfg().batch});};card.append(action);root.append(card);}}
 $('query').onclick=async()=>{try{const data=await perform($('query'),'query',{type:$('type').value,keyword:$('keyword').value.trim()});renderCourses(data,false);}catch(e){toast(e.message);}};
 $('selected').onclick=async()=>{try{renderCourses(await perform($('selected'),'selected'),true);}catch(e){toast(e.message);}};
-$('timetable').onclick=async()=>{try{const data=await perform($('timetable'),'timetable');const root=$('results');root.replaceChildren();for(const c of data.classes||[]){const card=element('article',undefined,'course');card.append(element('h3',c.name),element('p','星期'+c.day+' · 第'+c.begin+'–'+c.end+'节'),element('p',c.teacher+' · '+c.place),element('p',c.weeks));root.append(card);}for(const c of data.noArranged||[])root.append(element('div',c.name+' · 时间待安排','course'));if(!root.children.length)root.append(element('div','当前没有课表记录','empty'));}catch(e){toast(e.message);}};
+$('timetable').onclick=async()=>{
+  try{
+    const data=await perform($('timetable'),'timetable');
+    const root=$('results');
+    root.replaceChildren();
+    if(data.noArrangedError)root.append(element('div',data.noArrangedError,'course'));
+    for(const c of data.classes||[]){
+      const card=element('article',undefined,'course');
+      card.append(element('h3',c.name),element('p','星期'+c.day+' · 第'+c.begin+'–'+c.end+'节'),element('p',c.teacher+' · '+c.place),element('p',c.weeks));
+      root.append(card);
+    }
+    for(const c of data.noArranged||[])root.append(element('div',c.name+' · 时间待安排','course'));
+    if(!root.children.length)root.append(element('div','当前没有课表记录','empty'));
+  }catch(e){toast(e.message);}
+};
 $('manual-add').onclick=()=>{const name=$('manual-name').value.trim(),id=$('manual-id').value.trim();if(!name||!id||!cfg().batch){toast('请填写课程名、教学班 ID 并选择批次');return;}add({id,name,type:$('type').value,batch:cfg().batch});$('manual-id').value='';$('manual-name').value='';};
 $('batches').onclick=async()=>{try{const data=await perform($('batches'),'batches');$('batch').replaceChildren();for(const b of data)option($('batch'),b.code||b.electiveBatchCode||b.id,b.name||b.electiveBatchName||b.code);await save();toast('批次已更新');}catch(e){toast(e.message);}};
 $('types').onclick=async()=>{try{const data=await perform($('types'),'types');$('type').replaceChildren();for(const t of data)option($('type'),t.type,t.name);toast('课程类型已更新');}catch(e){toast(e.message);}};

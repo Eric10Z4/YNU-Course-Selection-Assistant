@@ -81,7 +81,10 @@ def offline_checks(app, checks):
     app._API = app.Api()
     server, port = app.start_server()
     try:
-        status, html = request(port, "GET", "/")
+        status, _ = request(port, "GET", "/")
+        if status != 403:
+            raise RuntimeError("Local page accepted a missing token")
+        status, html = request(port, "GET", f"/?t={app.TOKEN}")
         if status != 200 or "__TOKEN__" in html or 'id="btnStart"' not in html:
             raise RuntimeError("Local page did not render")
         status, _ = request(port, "POST", "/api/stop?t=wrong-token", "[]")
